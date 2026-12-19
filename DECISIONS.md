@@ -54,3 +54,8 @@ All decisive choices made during the build of **Blanket Run** are recorded here.
 - **Choice**: Run Lambda functions on `arm64` (Graviton2) in `ap-south-1`.
 - **Reason**: Lower cost per millisecond, faster cold starts for Python workloads, and matches Apple Silicon local builds.
 
+## D-014: Frontend Hosting Fallback — S3 Static Website Hosting
+- **Choice**: Fall back from CloudFront + OAC to **S3 static website hosting** (`IndexDocument: index.html`, `ErrorDocument: index.html`, read-only bucket policy for `s3:GetObject`).
+- **Reason**: Deploying `AWS::CloudFront::Distribution` failed on this new AWS account with `AccessDenied: Your account must be verified before you can add new CloudFront resources`. Following the D-004 fallback rule, we switched to S3 static website hosting so the live URL works immediately; once AWS Support verifies the account, CloudFront + OAC can be re-enabled in one commit.
+
+

@@ -10,8 +10,6 @@ API_URL="$(aws cloudformation describe-stacks --stack-name "$STACK_NAME" --regio
   --query "Stacks[0].Outputs[?OutputKey=='ApiUrl'].OutputValue" --output text)"
 BUCKET="$(aws cloudformation describe-stacks --stack-name "$STACK_NAME" --region "$REGION" \
   --query "Stacks[0].Outputs[?OutputKey=='FrontendBucketName'].OutputValue" --output text)"
-DIST_ID="$(aws cloudformation describe-stacks --stack-name "$STACK_NAME" --region "$REGION" \
-  --query "Stacks[0].Outputs[?OutputKey=='FrontendDistributionId'].OutputValue" --output text)"
 FRONTEND_URL="$(aws cloudformation describe-stacks --stack-name "$STACK_NAME" --region "$REGION" \
   --query "Stacks[0].Outputs[?OutputKey=='FrontendUrl'].OutputValue" --output text)"
 
@@ -22,9 +20,6 @@ VITE_API_URL="$API_URL" npm run build
 
 echo "Syncing dist/ to s3://${BUCKET}/ ..."
 aws s3 sync dist/ "s3://${BUCKET}/" --delete --region "$REGION"
-
-echo "Invalidating CloudFront distribution ${DIST_ID} ..."
-aws cloudfront create-invalidation --distribution-id "$DIST_ID" --paths "/*" >/dev/null
 
 echo ""
 echo "Deployed Blanket Run frontend:"
