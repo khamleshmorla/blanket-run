@@ -17,6 +17,9 @@ from pydantic import ValidationError
 
 import claims_service
 import db
+import matching
+import notify
+import seed_data
 from errors import ApiError
 from validators import BundleCreate, ClaimCreate, RequestCreate, RequestPatch
 
@@ -227,6 +230,37 @@ def patch_request(request_id: str) -> Response:
         new_status = "CHANGED"
 
     now = db.utc_now_iso()
+    item_type_changed = new_item_type != existing["item_type"]
+    needs_review_ids: list[str] = []
+
+    if new_status == "CHANGED" and allocated > 0:
+        # Mark just enough of the MOST RECENT ACTIVE claims as NEEDS_REVIEW
+        active_claims = db.claims_table().query(
+            IndexName="request_id-index",
+            KeyConditionExpression=Key("request_id").eq(request_id),
+        ).get("Items", [])
+        active_claims = [c for c in active_claims if c.get("status") == "ACTIVE"]
+        active_claims.sort(key=lambda c: c.get("created_at", ""), reverse=True)
+
+        excess = allocated if item_type_changed else max(0, allocated - new_qty_needed)
+        flagged_qty = 0
+        for claim in active_claims:
+            if not item_type_changed and flagged_qty >= excess:
+                break
+            db.claims_table().update_item(
+                Key={"claim_id": claim["claim_id"]},
+                ConditionExpression="#status = :active",
+                UpdateExpression="SET #status = :review, updated_at = :now",
+                ExpressionAttributeNames={"#status": "status"},
+                ExpressionAttributeValues={
+                    ":active": "ACTIVE",
+                    ":review": "NEEDS_REVIEW",
+                    ":now": now,
+                },
+            )
+            needs_review_ids.append(claim["claim_id"])
+            flagged_qty += int(claim["qty"])
+
     updated = table.update_item(
         Key={"request_id": request_id},
         UpdateExpression=(
@@ -245,11 +279,158 @@ def patch_request(request_id: str) -> Response:
         ReturnValues="ALL_NEW",
     )["Attributes"]
 
-    db.write_event(
-        "REQUEST_UPDATED",
-        f"{existing['shelter_name']} updated request ({new_qty_needed} {new_item_type}(s), status: {new_status}).",
+    if needs_review_ids:
+        db.write_event(
+            "NEEDS_REVIEW",
+            f"{existing['shelter_name']} changed its request ({new_qty_needed} {new_item_type}(s)); "
+            f"{len(needs_review_ids)} active claim(s) flagged NEEDS_REVIEW.",
+        )
+        notify.publish_alert(
+            "NEEDS_REVIEW",
+            f"Blanket Run: {len(needs_review_ids)} claim(s) need review",
+            {
+                "request_id": request_id,
+                "shelter_name": existing["shelter_name"],
+                "new_qty_needed": new_qty_needed,
+                "new_item_type": new_item_type,
+                "flagged_claim_ids": needs_review_ids,
+            },
+        )
+    else:
+        db.write_event(
+            "REQUEST_UPDATED",
+            f"{existing['shelter_name']} updated request ({new_qty_needed} {new_item_type}(s), status: {new_status}).",
+        )
+
+    result = dict(updated)
+    if needs_review_ids:
+        result["flagged_claim_ids"] = needs_review_ids
+    return _json_response(result)
+
+
+@app.get("/matches")
+@tracer.capture_method
+def get_matches() -> Response:
+    request_id = app.current_event.get_query_string_value("request_id")
+    if not request_id:
+        raise ApiError(400, "VALIDATION_ERROR", "Query parameter request_id is required")
+
+    req_item = db.requests_table().get_item(Key={"request_id": request_id}).get("Item")
+    if not req_item:
+        raise ApiError(404, "NOT_FOUND", f"Request {request_id} not found")
+
+    bundles = db.bundles_table().scan(FilterExpression=Attr("status").eq("AVAILABLE")).get("Items", [])
+    ranked = matching.rank_matches(req_item, bundles)
+    return _json_response(
+        {
+            "request_id": request_id,
+            "shelter_name": req_item["shelter_name"],
+            "item_type": req_item["item_type"],
+            "remaining_need": max(0, int(req_item["qty_needed"]) - int(req_item.get("qty_allocated", 0))),
+            "matches": ranked,
+        }
     )
-    return _json_response(updated)
+
+
+@app.get("/stats")
+@tracer.capture_method
+def get_stats() -> Response:
+    bundles = db.bundles_table().scan().get("Items", [])
+    requests = db.requests_table().scan().get("Items", [])
+    claims = db.claims_table().scan().get("Items", [])
+
+    items_available = sum(int(b["qty"]) for b in bundles if b.get("status") == "AVAILABLE")
+    items_claimed = sum(int(b["qty"]) for b in bundles if b.get("status") == "CLAIMED")
+    items_delivered = sum(int(b["qty"]) for b in bundles if b.get("status") == "DELIVERED")
+    open_requests = sum(1 for r in requests if r.get("status") in ("OPEN", "PARTIAL", "CHANGED"))
+    needs_review_claims = sum(1 for c in claims if c.get("status") == "NEEDS_REVIEW")
+
+    return _json_response(
+        {
+            "total_bundles": len(bundles),
+            "items_available": items_available,
+            "items_claimed": items_claimed,
+            "items_delivered": items_delivered,
+            "open_requests": open_requests,
+            "needs_review_claims": needs_review_claims,
+        }
+    )
+
+
+@app.get("/events")
+@tracer.capture_method
+def list_events() -> Response:
+    limit_raw = app.current_event.get_query_string_value("limit") or "20"
+    try:
+        limit = max(1, min(100, int(limit_raw)))
+    except ValueError as exc:
+        raise ApiError(400, "VALIDATION_ERROR", "limit must be an integer between 1 and 100") from exc
+
+    items = db.events_table().scan().get("Items", [])
+    items.sort(key=lambda x: x.get("ts", ""), reverse=True)
+    return _json_response({"events": items[:limit]})
+
+
+@app.post("/demo/seed")
+@tracer.capture_method
+def seed_demo_data() -> Response:
+    if os.getenv("DEMO_MODE", "true").lower() != "true":
+        raise ApiError(403, "VALIDATION_ERROR", "Demo seeding is disabled in this environment")
+
+    expected_token = os.getenv("SEED_TOKEN", "").strip()
+    if expected_token:
+        provided = app.current_event.get_header_value("x-demo-token", default_value="")
+        if provided != expected_token:
+            raise ApiError(403, "VALIDATION_ERROR", "Invalid X-Demo-Token header")
+
+    now = db.utc_now_iso()
+    created_bundles = []
+    for cp in seed_data.COLLECTION_POINTS:
+        item = {
+            "bundle_id": db.new_id("bnd"),
+            "point_id": cp["point_id"],
+            "point_name": cp["point_name"],
+            "lat": db.to_decimal(cp["lat"]),
+            "lng": db.to_decimal(cp["lng"]),
+            "item_type": cp["item_type"],
+            "qty": cp["qty"],
+            "status": "AVAILABLE",
+            "claimed_by": None,
+            "claim_id": None,
+            "version": 1,
+            "created_at": now,
+            "updated_at": now,
+        }
+        db.bundles_table().put_item(Item=item)
+        created_bundles.append(item)
+
+    created_requests = []
+    for sh in seed_data.default_shelters():
+        item = {
+            "request_id": db.new_id("req"),
+            "shelter_name": sh["shelter_name"],
+            "lat": db.to_decimal(sh["lat"]),
+            "lng": db.to_decimal(sh["lng"]),
+            "item_type": sh["item_type"],
+            "qty_needed": sh["qty_needed"],
+            "qty_allocated": 0,
+            "deadline": sh["deadline"],
+            "status": "OPEN",
+            "version": 1,
+            "created_at": now,
+            "updated_at": now,
+        }
+        db.requests_table().put_item(Item=item)
+        created_requests.append(item)
+
+    db.write_event(
+        "DEMO_SEEDED",
+        f"Seeded {len(created_bundles)} Delhi NCR collection points and {len(created_requests)} night shelter requests.",
+    )
+    return _json_response(
+        {"bundles_created": len(created_bundles), "requests_created": len(created_requests), "bundles": created_bundles, "requests": created_requests},
+        status_code=201,
+    )
 
 
 @app.post("/claims")

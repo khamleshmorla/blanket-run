@@ -10,6 +10,7 @@ from typing import Any
 from botocore.exceptions import ClientError
 
 import db
+import notify
 from errors import ApiError
 
 CLAIM_EXPIRY_MINUTES = 120
@@ -208,6 +209,19 @@ def claim_bundle(
     db.write_event(
         "BUNDLE_CLAIMED",
         f"{volunteer_name} claimed {bundle_qty} {bundle['item_type']}(s) from {bundle['point_name']} for {request_item['shelter_name']}.",
+    )
+    notify.publish_alert(
+        "BUNDLE_CLAIMED",
+        f"Blanket Run: {bundle_qty} {bundle['item_type']}(s) claimed",
+        {
+            "claim_id": claim_id,
+            "bundle_id": bundle_id,
+            "request_id": request_id,
+            "volunteer_name": volunteer_name,
+            "qty": bundle_qty,
+            "point_name": bundle["point_name"],
+            "shelter_name": request_item["shelter_name"],
+        },
     )
     return claim_item, True
 
