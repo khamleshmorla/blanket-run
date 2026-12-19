@@ -1,0 +1,96 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Blanket Run - Race-free winter donation coordination (WeMakeDevs x AWS)
+
+Parameters:
+  StageName:
+    Type: String
+    Default: prod
+    Description: Deployment stage name
+  DemoMode:
+    Type: String
+    Default: 'true'
+    AllowedValues: ['true', 'false']
+    Description: Enables demo tooling endpoints such as /demo/seed
+  AlertEmail:
+    Type: String
+    Default: ''
+    Description: Optional email for SNS notifications (leave blank for none)
+  FrontendOrigin:
+    Type: String
+    Default: 'http://localhost:5173'
+    Description: Allowed CORS origin for the deployed frontend (CloudFront URL)
+
+Globals:
+  Function:
+    Runtime: python3.12
+    Architectures:
+      - arm64
+    Timeout: 10
+    MemorySize: 256
+    Tracing: Active
+    Environment:
+      Variables:
+        POWERTOOLS_SERVICE_NAME: blanket-run
+        LOG_LEVEL: INFO
+        STAGE: !Ref StageName
+        DEMO_MODE: !Ref DemoMode
+        FRONTEND_ORIGIN: !Ref FrontendOrigin
+
+Resources:
+  BlanketRunHttpApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      StageName: !Ref StageName
+      CorsConfiguration:
+        AllowOrigins:
+          - !Ref FrontendOrigin
+          - http://localhost:5173
+          - http://127.0.0.1:5173
+        AllowHeaders:
+          - Content-Type
+          - Authorization
+          - X-Idempotency-Key
+          - X-Demo-Token
+        AllowMethods:
+          - GET
+          - POST
+          - PATCH
+          - OPTIONS
+      Tags:
+        project: blanket-run
+
+  ApiFunctionLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${AWS::StackName}-api
+      RetentionInDays: 14
+      Tags:
+        - Key: project
+          Value: blanket-run
+
+  ApiFunction:
+    Type: AWS::Serverless::Function
+    DependsOn: ApiFunctionLogGroup
+    Properties:
+      FunctionName: !Sub ${AWS::StackName}-api
+      CodeUri: backend/api/
+      Handler: app.lambda_handler
+      Description: Blanket Run HTTP API Lambda (Powertools for Python)
+      Events:
+        HealthCheck:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlanketRunHttpApi
+            Path: /health
+            Method: GET
+      Tags:
+        project: blanket-run
+
+Outputs:
+  ApiUrl:
+    Description: Base URL for the Blanket Run HTTP API
+    Value: !Sub https://${BlanketRunHttpApi}.execute-api.${AWS::Region}.amazonaws.com/${StageName}
+  ApiFunctionName:
+    Description: Name of the main API Lambda function
+    Value: !Ref ApiFunction

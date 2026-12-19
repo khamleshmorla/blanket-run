@@ -49,3 +49,8 @@ All decisive choices made during the build of **Blanket Run** are recorded here.
 ## D-012: Demo Seed Endpoint Protection
 - **Choice**: `POST /demo/seed` checks `DEMO_MODE` environment variable (default `"true"` via SAM parameter `DemoMode`) and optional `SeedToken` header when configured.
 - **Reason**: Makes the live hackathon demo effortless while allowing operators to lock down or disable seeding in production.
+
+## D-013: Lambda Architecture — `arm64` (Graviton2)
+- **Choice**: Run Lambda functions on `arm64` (Graviton2) in `ap-south-1`.
+- **Reason**: Lower cost per millisecond, faster cold starts for Python workloads, and matches Apple Silicon local builds.
+
