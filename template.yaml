@@ -23,6 +23,7 @@ Parameters:
 
 Conditions:
   HasFrontendOrigin: !Not [!Equals [!Ref FrontendOrigin, '']]
+  HasAlertEmail: !Not [!Equals [!Ref AlertEmail, '']]
 
 Globals:
   Function:
@@ -43,8 +44,25 @@ Globals:
         REQUESTS_TABLE: !Ref RequestsTable
         CLAIMS_TABLE: !Ref ClaimsTable
         EVENTS_TABLE: !Ref EventsTable
+        ALERTS_TOPIC_ARN: !Ref BlanketRunAlertsTopic
 
 Resources:
+  BlanketRunAlertsTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub ${AWS::StackName}-alerts
+      Tags:
+        - Key: project
+          Value: blanket-run
+
+  BlanketRunAlertsEmailSubscription:
+    Type: AWS::SNS::Subscription
+    Condition: HasAlertEmail
+    Properties:
+      Protocol: email
+      TopicArn: !Ref BlanketRunAlertsTopic
+      Endpoint: !Ref AlertEmail
+
   BundlesTable:
     Type: AWS::DynamoDB::Table
     Properties:
@@ -176,6 +194,8 @@ Resources:
             TableName: !Ref ClaimsTable
         - DynamoDBCrudPolicy:
             TableName: !Ref EventsTable
+        - SNSPublishMessagePolicy:
+            TopicName: !GetAtt BlanketRunAlertsTopic.TopicName
       Events:
         HealthCheck:
           Type: HttpApi
@@ -243,6 +263,67 @@ Resources:
             ApiId: !Ref BlanketRunHttpApi
             Path: /claims/{claim_id}/acknowledge
             Method: POST
+        GetMatches:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlanketRunHttpApi
+            Path: /matches
+            Method: GET
+        GetStats:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlanketRunHttpApi
+            Path: /stats
+            Method: GET
+        ListEvents:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlanketRunHttpApi
+            Path: /events
+            Method: GET
+        DemoSeed:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlanketRunHttpApi
+            Path: /demo/seed
+            Method: POST
+      Tags:
+        project: blanket-run
+
+  ExpirerFunctionLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${AWS::StackName}-expirer
+      RetentionInDays: 14
+      Tags:
+        - Key: project
+          Value: blanket-run
+
+  ExpirerFunction:
+    Type: AWS::Serverless::Function
+    DependsOn: ExpirerFunctionLogGroup
+    Properties:
+      FunctionName: !Sub ${AWS::StackName}-expirer
+      CodeUri: backend/expirer/
+      Handler: app.lambda_handler
+      Description: Releases ACTIVE claims older than 120 minutes every 5 minutes
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref BundlesTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref RequestsTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref ClaimsTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref EventsTable
+      Events:
+        ExpireSchedule:
+          Type: Schedule
+          Properties:
+            Name: !Sub ${AWS::StackName}-expire-claims
+            Schedule: rate(5 minutes)
+            Description: Trigger claim expiry sweep every 5 minutes
+            Enabled: true
       Tags:
         project: blanket-run
 
@@ -253,6 +334,12 @@ Outputs:
   ApiFunctionName:
     Description: Name of the main API Lambda function
     Value: !Ref ApiFunction
+  ExpirerFunctionName:
+    Description: Name of the scheduled claim expirer Lambda function
+    Value: !Ref ExpirerFunction
+  AlertsTopicArn:
+    Description: SNS topic ARN for claim and review alerts
+    Value: !Ref BlanketRunAlertsTopic
   BundlesTableName:
     Description: DynamoDB table for donation bundles
     Value: !Ref BundlesTable
