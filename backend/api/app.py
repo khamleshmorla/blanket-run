@@ -14,7 +14,7 @@ logger = Logger()
 tracer = Tracer()
 
 cors_config = CORSConfig(
-    allow_origin=os.getenv("FRONTEND_ORIGIN", "http://localhost:5173"),
+    allow_origin=os.getenv("FRONTEND_ORIGIN") or "http://localhost:5173",
     extra_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
     allow_headers=["Content-Type", "Authorization", "X-Idempotency-Key", "X-Demo-Token"],
     max_age=300,

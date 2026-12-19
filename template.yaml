@@ -18,8 +18,11 @@ Parameters:
     Description: Optional email for SNS notifications (leave blank for none)
   FrontendOrigin:
     Type: String
-    Default: 'http://localhost:5173'
+    Default: ''
     Description: Allowed CORS origin for the deployed frontend (CloudFront URL)
+
+Conditions:
+  HasFrontendOrigin: !Not [!Equals [!Ref FrontendOrigin, '']]
 
 Globals:
   Function:
@@ -43,10 +46,13 @@ Resources:
     Properties:
       StageName: !Ref StageName
       CorsConfiguration:
-        AllowOrigins:
-          - !Ref FrontendOrigin
-          - http://localhost:5173
-          - http://127.0.0.1:5173
+        AllowOrigins: !If
+          - HasFrontendOrigin
+          - - !Ref FrontendOrigin
+            - http://localhost:5173
+            - http://127.0.0.1:5173
+          - - http://localhost:5173
+            - http://127.0.0.1:5173
         AllowHeaders:
           - Content-Type
           - Authorization
