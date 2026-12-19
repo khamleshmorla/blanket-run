@@ -1,17 +1,30 @@
-"""Blanket Run HTTP API Lambda handler (Phase 0: /health)."""
+"""Blanket Run HTTP API Lambda handler."""
 
 from __future__ import annotations
 
+import json
 import os
+import re
 from datetime import datetime, timezone
+from typing import Any
 
 from aws_lambda_powertools import Logger, Tracer
-from aws_lambda_powertools.event_handler import APIGatewayHttpResolver, CORSConfig
+from aws_lambda_powertools.event_handler import APIGatewayHttpResolver, CORSConfig, Response, content_types
 from aws_lambda_powertools.logging import correlation_paths
 from aws_lambda_powertools.utilities.typing import LambdaContext
+from boto3.dynamodb.conditions import Attr
+from pydantic import ValidationError
+
+import db
+from errors import ApiError
+from validators import BundleCreate, RequestCreate, RequestPatch
 
 logger = Logger()
 tracer = Tracer()
+
+VALID_BUNDLE_STATUSES = {"AVAILABLE", "CLAIMED", "DELIVERED"}
+VALID_ITEM_TYPES = {"blanket", "jacket", "sweater", "other"}
+VALID_REQUEST_STATUSES = {"OPEN", "PARTIAL", "FULFILLED", "CHANGED"}
 
 cors_config = CORSConfig(
     allow_origin=os.getenv("FRONTEND_ORIGIN") or "http://localhost:5173",
@@ -23,9 +36,47 @@ cors_config = CORSConfig(
 app = APIGatewayHttpResolver(cors=cors_config)
 
 
+def _json_response(payload: Any, status_code: int = 200) -> Response:
+    return Response(
+        status_code=status_code,
+        content_type=content_types.APPLICATION_JSON,
+        body=json.dumps(db.from_dynamodb(payload)),
+    )
+
+
+def _parse_json_body() -> dict[str, Any]:
+    try:
+        body = app.current_event.json_body
+    except Exception as exc:
+        raise ApiError(400, "VALIDATION_ERROR", "Request body must be valid JSON") from exc
+    if not isinstance(body, dict):
+        raise ApiError(400, "VALIDATION_ERROR", "Request body must be a JSON object")
+    return body
+
+
+def _slugify(value: str) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "-", value.lower()).strip("-")
+    return slug[:40] or "point"
+
+
+@app.exception_handler(ApiError)
+def handle_api_error(exc: ApiError) -> Response:
+    logger.warning("API error", extra={"code": exc.code, "status_code": exc.status_code, "error": exc.message})
+    return exc.to_response()
+
+
+@app.exception_handler(ValidationError)
+def handle_validation_error(exc: ValidationError) -> Response:
+    first = exc.errors()[0] if exc.errors() else {}
+    loc = ".".join(str(x) for x in first.get("loc", []))
+    msg = first.get("msg", "Invalid input")
+    detail = f"{loc}: {msg}" if loc else msg
+    return ApiError(400, "VALIDATION_ERROR", detail).to_response()
+
+
 @app.get("/health")
 @tracer.capture_method
-def health() -> dict:
+def health() -> dict[str, str]:
     """Basic health endpoint confirming the API Lambda is live."""
     return {
         "status": "ok",
@@ -34,6 +85,170 @@ def health() -> dict:
         "region": os.getenv("AWS_REGION", "local"),
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
+
+
+@app.post("/bundles")
+@tracer.capture_method
+def create_bundle() -> Response:
+    payload = BundleCreate.model_validate(_parse_json_body())
+    now = db.utc_now_iso()
+    item = {
+        "bundle_id": db.new_id("bnd"),
+        "point_id": payload.point_id or _slugify(payload.point_name),
+        "point_name": payload.point_name,
+        "lat": db.to_decimal(payload.lat),
+        "lng": db.to_decimal(payload.lng),
+        "item_type": payload.item_type,
+        "qty": payload.qty,
+        "status": "AVAILABLE",
+        "claimed_by": None,
+        "claim_id": None,
+        "version": 1,
+        "created_at": now,
+        "updated_at": now,
+    }
+    db.bundles_table().put_item(Item=item)
+    db.write_event(
+        "BUNDLE_ADDED",
+        f"{payload.point_name} added {payload.qty} {payload.item_type}(s).",
+    )
+    return _json_response(item, status_code=201)
+
+
+@app.get("/bundles")
+@tracer.capture_method
+def list_bundles() -> Response:
+    status_filter = app.current_event.get_query_string_value("status")
+    item_type_filter = app.current_event.get_query_string_value("item_type")
+
+    if status_filter and status_filter not in VALID_BUNDLE_STATUSES:
+        raise ApiError(400, "VALIDATION_ERROR", f"Invalid status filter: {status_filter}")
+    if item_type_filter and item_type_filter not in VALID_ITEM_TYPES:
+        raise ApiError(400, "VALIDATION_ERROR", f"Invalid item_type filter: {item_type_filter}")
+
+    filter_expr = None
+    if status_filter:
+        filter_expr = Attr("status").eq(status_filter)
+    if item_type_filter:
+        cond = Attr("item_type").eq(item_type_filter)
+        filter_expr = cond if filter_expr is None else (filter_expr & cond)
+
+    scan_kwargs: dict[str, Any] = {}
+    if filter_expr is not None:
+        scan_kwargs["FilterExpression"] = filter_expr
+
+    items = db.bundles_table().scan(**scan_kwargs).get("Items", [])
+    items.sort(key=lambda x: x.get("created_at", ""), reverse=True)
+    return _json_response({"bundles": items})
+
+
+@app.post("/requests")
+@tracer.capture_method
+def create_request() -> Response:
+    payload = RequestCreate.model_validate(_parse_json_body())
+    now = db.utc_now_iso()
+    item = {
+        "request_id": db.new_id("req"),
+        "shelter_name": payload.shelter_name,
+        "lat": db.to_decimal(payload.lat),
+        "lng": db.to_decimal(payload.lng),
+        "item_type": payload.item_type,
+        "qty_needed": payload.qty_needed,
+        "qty_allocated": 0,
+        "deadline": payload.deadline,
+        "status": "OPEN",
+        "version": 1,
+        "created_at": now,
+        "updated_at": now,
+    }
+    db.requests_table().put_item(Item=item)
+    db.write_event(
+        "REQUEST_CREATED",
+        f"{payload.shelter_name} requested {payload.qty_needed} {payload.item_type}(s).",
+    )
+    return _json_response(item, status_code=201)
+
+
+@app.get("/requests")
+@tracer.capture_method
+def list_requests() -> Response:
+    status_filter = app.current_event.get_query_string_value("status")
+    item_type_filter = app.current_event.get_query_string_value("item_type")
+
+    if status_filter and status_filter not in VALID_REQUEST_STATUSES:
+        raise ApiError(400, "VALIDATION_ERROR", f"Invalid status filter: {status_filter}")
+    if item_type_filter and item_type_filter not in VALID_ITEM_TYPES:
+        raise ApiError(400, "VALIDATION_ERROR", f"Invalid item_type filter: {item_type_filter}")
+
+    filter_expr = None
+    if status_filter:
+        filter_expr = Attr("status").eq(status_filter)
+    if item_type_filter:
+        cond = Attr("item_type").eq(item_type_filter)
+        filter_expr = cond if filter_expr is None else (filter_expr & cond)
+
+    scan_kwargs: dict[str, Any] = {}
+    if filter_expr is not None:
+        scan_kwargs["FilterExpression"] = filter_expr
+
+    items = db.requests_table().scan(**scan_kwargs).get("Items", [])
+    items.sort(key=lambda x: x.get("created_at", ""), reverse=True)
+    return _json_response({"requests": items})
+
+
+@app.patch("/requests/<request_id>")
+@tracer.capture_method
+def patch_request(request_id: str) -> Response:
+    payload = RequestPatch.model_validate(_parse_json_body())
+    if payload.qty_needed is None and payload.item_type is None and payload.deadline is None:
+        raise ApiError(400, "VALIDATION_ERROR", "At least one of qty_needed, item_type, or deadline is required")
+
+    table = db.requests_table()
+    existing = table.get_item(Key={"request_id": request_id}).get("Item")
+    if not existing:
+        raise ApiError(404, "NOT_FOUND", f"Request {request_id} not found")
+
+    new_qty_needed = payload.qty_needed if payload.qty_needed is not None else int(existing["qty_needed"])
+    new_item_type = payload.item_type if payload.item_type is not None else existing["item_type"]
+    new_deadline = payload.deadline if payload.deadline is not None else existing["deadline"]
+    allocated = int(existing.get("qty_allocated", 0))
+
+    if allocated == 0:
+        new_status = "OPEN"
+    elif allocated < new_qty_needed:
+        new_status = "PARTIAL"
+    elif allocated == new_qty_needed:
+        new_status = "FULFILLED"
+    else:
+        new_status = "CHANGED"
+
+    if new_item_type != existing["item_type"] and allocated > 0:
+        new_status = "CHANGED"
+
+    now = db.utc_now_iso()
+    updated = table.update_item(
+        Key={"request_id": request_id},
+        UpdateExpression=(
+            "SET qty_needed = :qty, item_type = :item_type, deadline = :deadline, "
+            "#status = :status, updated_at = :now, version = version + :inc"
+        ),
+        ExpressionAttributeNames={"#status": "status"},
+        ExpressionAttributeValues={
+            ":qty": new_qty_needed,
+            ":item_type": new_item_type,
+            ":deadline": new_deadline,
+            ":status": new_status,
+            ":now": now,
+            ":inc": 1,
+        },
+        ReturnValues="ALL_NEW",
+    )["Attributes"]
+
+    db.write_event(
+        "REQUEST_UPDATED",
+        f"{existing['shelter_name']} updated request ({new_qty_needed} {new_item_type}(s), status: {new_status}).",
+    )
+    return _json_response(updated)
 
 
 @logger.inject_lambda_context(correlation_id_path=correlation_paths.API_GATEWAY_HTTP)
