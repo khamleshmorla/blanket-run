@@ -12,12 +12,13 @@ from aws_lambda_powertools import Logger, Tracer
 from aws_lambda_powertools.event_handler import APIGatewayHttpResolver, CORSConfig, Response, content_types
 from aws_lambda_powertools.logging import correlation_paths
 from aws_lambda_powertools.utilities.typing import LambdaContext
-from boto3.dynamodb.conditions import Attr
+from boto3.dynamodb.conditions import Attr, Key
 from pydantic import ValidationError
 
+import claims_service
 import db
 from errors import ApiError
-from validators import BundleCreate, RequestCreate, RequestPatch
+from validators import BundleCreate, ClaimCreate, RequestCreate, RequestPatch
 
 logger = Logger()
 tracer = Tracer()
@@ -248,6 +249,66 @@ def patch_request(request_id: str) -> Response:
         "REQUEST_UPDATED",
         f"{existing['shelter_name']} updated request ({new_qty_needed} {new_item_type}(s), status: {new_status}).",
     )
+    return _json_response(updated)
+
+
+@app.post("/claims")
+@tracer.capture_method
+def create_claim() -> Response:
+    payload = ClaimCreate.model_validate(_parse_json_body())
+    claim, created = claims_service.claim_bundle(
+        bundle_id=payload.bundle_id,
+        request_id=payload.request_id,
+        volunteer_name=payload.volunteer_name,
+        idempotency_key=payload.idempotency_key,
+    )
+    return _json_response(claim, status_code=201 if created else 200)
+
+
+@app.get("/claims")
+@tracer.capture_method
+def list_claims() -> Response:
+    volunteer_name = app.current_event.get_query_string_value("volunteer_name")
+    request_id = app.current_event.get_query_string_value("request_id")
+    table = db.claims_table()
+
+    if volunteer_name:
+        items = table.query(
+            IndexName="volunteer_name-index",
+            KeyConditionExpression=Key("volunteer_name").eq(volunteer_name),
+        ).get("Items", [])
+        if request_id:
+            items = [i for i in items if i.get("request_id") == request_id]
+    elif request_id:
+        items = table.query(
+            IndexName="request_id-index",
+            KeyConditionExpression=Key("request_id").eq(request_id),
+        ).get("Items", [])
+    else:
+        items = table.scan().get("Items", [])
+
+    items.sort(key=lambda x: x.get("created_at", ""), reverse=True)
+    return _json_response({"claims": items})
+
+
+@app.post("/claims/<claim_id>/deliver")
+@tracer.capture_method
+def deliver_claim_route(claim_id: str) -> Response:
+    updated = claims_service.deliver_claim(claim_id)
+    return _json_response(updated)
+
+
+@app.post("/claims/<claim_id>/release")
+@tracer.capture_method
+def release_claim_route(claim_id: str) -> Response:
+    updated = claims_service.release_claim(claim_id, target_status="RELEASED")
+    return _json_response(updated)
+
+
+@app.post("/claims/<claim_id>/acknowledge")
+@tracer.capture_method
+def acknowledge_claim_route(claim_id: str) -> Response:
+    updated = claims_service.acknowledge_claim(claim_id)
     return _json_response(updated)
 
 

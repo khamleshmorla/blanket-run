@@ -71,3 +71,18 @@ class RequestPatch(BaseModel):
         if v is None:
             return None
         return _validate_iso_datetime(v)
+
+
+class ClaimCreate(BaseModel):
+    bundle_id: str = Field(..., min_length=3, max_length=64)
+    request_id: str = Field(..., min_length=3, max_length=64)
+    volunteer_name: str = Field(..., min_length=2, max_length=80)
+    idempotency_key: str = Field(..., min_length=4, max_length=128)
+
+    @field_validator("volunteer_name", "idempotency_key", "bundle_id", "request_id")
+    @classmethod
+    def strip_text(cls, v: str) -> str:
+        s = v.strip()
+        if not s:
+            raise ValueError("value cannot be blank")
+        return s

@@ -213,6 +213,36 @@ Resources:
             ApiId: !Ref BlanketRunHttpApi
             Path: /requests/{request_id}
             Method: PATCH
+        CreateClaim:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlanketRunHttpApi
+            Path: /claims
+            Method: POST
+        ListClaims:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlanketRunHttpApi
+            Path: /claims
+            Method: GET
+        DeliverClaim:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlanketRunHttpApi
+            Path: /claims/{claim_id}/deliver
+            Method: POST
+        ReleaseClaim:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlanketRunHttpApi
+            Path: /claims/{claim_id}/release
+            Method: POST
+        AcknowledgeClaim:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlanketRunHttpApi
+            Path: /claims/{claim_id}/acknowledge
+            Method: POST
       Tags:
         project: blanket-run
 
