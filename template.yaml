@@ -39,8 +39,92 @@ Globals:
         STAGE: !Ref StageName
         DEMO_MODE: !Ref DemoMode
         FRONTEND_ORIGIN: !Ref FrontendOrigin
+        BUNDLES_TABLE: !Ref BundlesTable
+        REQUESTS_TABLE: !Ref RequestsTable
+        CLAIMS_TABLE: !Ref ClaimsTable
+        EVENTS_TABLE: !Ref EventsTable
 
 Resources:
+  BundlesTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub ${AWS::StackName}-bundles
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: bundle_id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: bundle_id
+          KeyType: HASH
+      Tags:
+        - Key: project
+          Value: blanket-run
+
+  RequestsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub ${AWS::StackName}-requests
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: request_id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: request_id
+          KeyType: HASH
+      Tags:
+        - Key: project
+          Value: blanket-run
+
+  ClaimsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub ${AWS::StackName}-claims
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: claim_id
+          AttributeType: S
+        - AttributeName: request_id
+          AttributeType: S
+        - AttributeName: volunteer_name
+          AttributeType: S
+      KeySchema:
+        - AttributeName: claim_id
+          KeyType: HASH
+      GlobalSecondaryIndexes:
+        - IndexName: request_id-index
+          KeySchema:
+            - AttributeName: request_id
+              KeyType: HASH
+          Projection:
+            ProjectionType: ALL
+        - IndexName: volunteer_name-index
+          KeySchema:
+            - AttributeName: volunteer_name
+              KeyType: HASH
+          Projection:
+            ProjectionType: ALL
+      Tags:
+        - Key: project
+          Value: blanket-run
+
+  EventsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub ${AWS::StackName}-events
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: event_id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: event_id
+          KeyType: HASH
+      TimeToLiveSpecification:
+        AttributeName: ttl
+        Enabled: true
+      Tags:
+        - Key: project
+          Value: blanket-run
+
   BlanketRunHttpApi:
     Type: AWS::Serverless::HttpApi
     Properties:
@@ -83,6 +167,15 @@ Resources:
       CodeUri: backend/api/
       Handler: app.lambda_handler
       Description: Blanket Run HTTP API Lambda (Powertools for Python)
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref BundlesTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref RequestsTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref ClaimsTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref EventsTable
       Events:
         HealthCheck:
           Type: HttpApi
@@ -90,6 +183,36 @@ Resources:
             ApiId: !Ref BlanketRunHttpApi
             Path: /health
             Method: GET
+        CreateBundle:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlanketRunHttpApi
+            Path: /bundles
+            Method: POST
+        ListBundles:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlanketRunHttpApi
+            Path: /bundles
+            Method: GET
+        CreateRequest:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlanketRunHttpApi
+            Path: /requests
+            Method: POST
+        ListRequests:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlanketRunHttpApi
+            Path: /requests
+            Method: GET
+        PatchRequest:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BlanketRunHttpApi
+            Path: /requests/{request_id}
+            Method: PATCH
       Tags:
         project: blanket-run
 
@@ -100,3 +223,15 @@ Outputs:
   ApiFunctionName:
     Description: Name of the main API Lambda function
     Value: !Ref ApiFunction
+  BundlesTableName:
+    Description: DynamoDB table for donation bundles
+    Value: !Ref BundlesTable
+  RequestsTableName:
+    Description: DynamoDB table for shelter requests
+    Value: !Ref RequestsTable
+  ClaimsTableName:
+    Description: DynamoDB table for volunteer claims
+    Value: !Ref ClaimsTable
+  EventsTableName:
+    Description: DynamoDB table for live activity events (TTL enabled)
+    Value: !Ref EventsTable
