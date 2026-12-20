@@ -13,6 +13,7 @@ export default function VolunteerView({
   const [matches, setMatches] = useState([]);
   const [loadingMatches, setLoadingMatches] = useState(false);
   const [myClaims, setMyClaims] = useState([]);
+  const [allReviewClaims, setAllReviewClaims] = useState([]);
   const [busyId, setBusyId] = useState(null);
   const [conflictState, setConflictState] = useState(null);
   const [lastClaimed, setLastClaimed] = useState(null);
@@ -38,13 +39,15 @@ export default function VolunteerView({
   };
 
   const loadMyClaims = async () => {
-    if (!volunteerName.trim()) {
-      setMyClaims([]);
-      return;
-    }
     try {
-      const data = await api.listClaims({ volunteer_name: volunteerName.trim() });
-      setMyClaims(data.claims || []);
+      const [mine, all] = await Promise.all([
+        volunteerName.trim()
+          ? api.listClaims({ volunteer_name: volunteerName.trim() })
+          : Promise.resolve({ claims: [] }),
+        api.listClaims(),
+      ]);
+      setMyClaims(mine.claims || []);
+      setAllReviewClaims((all.claims || []).filter((c) => c.status === 'NEEDS_REVIEW'));
     } catch {
       // ignore transient error
     }
@@ -119,17 +122,20 @@ export default function VolunteerView({
     }
   };
 
-  const reviewClaims = myClaims.filter((c) => c.status === 'NEEDS_REVIEW');
+  const otherReviewClaims = allReviewClaims.filter(
+    (c) => (c.volunteer_name || '').trim().toLowerCase() !== volunteerName.trim().toLowerCase(),
+  );
+  const totalReviewCount = allReviewClaims.length;
 
   return (
     <>
-      {reviewClaims.length > 0 && (
+      {totalReviewCount > 0 && (
         <div className="banner banner-red">
           <IconAlert />
           <div>
             <strong>Action Required:</strong> A shelter updated its request affecting{' '}
-            <strong>{reviewClaims.length}</strong> of your active claim(s). Choose{' '}
-            <strong>Acknowledge (Bonus Drop)</strong> or <strong>Release Bundle</strong> on the right.
+            <strong>{totalReviewCount}</strong> active claim(s) across the board. Choose{' '}
+            <strong>Acknowledge (Bonus Drop)</strong> or <strong>Release Bundle</strong> on the right to resolve them.
           </div>
         </div>
       )}
@@ -249,67 +255,116 @@ export default function VolunteerView({
           </div>
         </section>
 
-        <section className="panel">
-          <div className="panel-header">
-            <div>
-              <h2 className="panel-title">My Active Claims</h2>
-              <div className="panel-subtitle">Signed in as <strong>{volunteerName || 'unnamed'}</strong></div>
-            </div>
-            <span className="pill pill-open">{myClaims.length} total</span>
-          </div>
-          <div className="panel-body stack" style={{ gap: 12 }}>
-            {myClaims.length === 0 ? (
-              <div className="empty-state">Claims created under <strong>{volunteerName || 'your name'}</strong> will appear here.</div>
-            ) : (
-              myClaims.map((c) => {
-                const isReview = c.status === 'NEEDS_REVIEW';
-                const isActive = c.status === 'ACTIVE';
-                return (
-                  <div key={c.claim_id} className={`claim-card ${isReview ? 'review' : ''}`}>
+        <div className="stack">
+          {otherReviewClaims.length > 0 && (
+            <section className="panel" style={{ borderColor: 'var(--red-border)' }}>
+              <div className="panel-header" style={{ background: 'var(--red-bg)' }}>
+                <div>
+                  <h2 className="panel-title" style={{ color: '#991b1b' }}>Needs Review Queue</h2>
+                  <div className="panel-subtitle" style={{ color: '#b91c1c' }}>
+                    Flagged claims assigned to other volunteers
+                  </div>
+                </div>
+                <span className="pill pill-needs_review">{otherReviewClaims.length} pending</span>
+              </div>
+              <div className="panel-body stack" style={{ gap: 12 }}>
+                {otherReviewClaims.map((c) => (
+                  <div key={c.claim_id} className="claim-card review">
                     <div className="match-top">
                       <div>
-                        <div className="cell-primary">{c.qty} item(s) reserved</div>
+                        <div className="cell-primary">
+                          {c.qty} item(s) · Volunteer: {c.volunteer_name}
+                        </div>
                         <div className="cell-sub mono">
                           {c.claim_id.slice(0, 12)} · {c.bundle_id}
                         </div>
                       </div>
-                      <span className={`pill pill-${c.status.toLowerCase()}`}>{c.status}</span>
+                      <span className="pill pill-needs_review">NEEDS_REVIEW</span>
                     </div>
-                    {(isReview || isActive) && (
-                      <div className="btn-row">
-                        {isReview && (
-                          <button
-                            className="btn btn-primary btn-sm"
-                            disabled={busyId === c.claim_id}
-                            onClick={() => handleClaimAction(c.claim_id, 'acknowledge')}
-                          >
-                            Acknowledge (Bonus Drop)
-                          </button>
-                        )}
-                        {isActive && (
-                          <button
-                            className="btn btn-emerald btn-sm"
-                            disabled={busyId === c.claim_id}
-                            onClick={() => handleClaimAction(c.claim_id, 'deliver')}
-                          >
-                            Mark Delivered
-                          </button>
-                        )}
-                        <button
-                          className="btn btn-danger btn-sm"
-                          disabled={busyId === c.claim_id}
-                          onClick={() => handleClaimAction(c.claim_id, 'release')}
-                        >
-                          Release Bundle
-                        </button>
-                      </div>
-                    )}
+                    <div className="btn-row">
+                      <button
+                        className="btn btn-primary btn-sm"
+                        disabled={busyId === c.claim_id}
+                        onClick={() => handleClaimAction(c.claim_id, 'acknowledge')}
+                      >
+                        Acknowledge (Bonus Drop)
+                      </button>
+                      <button
+                        className="btn btn-danger btn-sm"
+                        disabled={busyId === c.claim_id}
+                        onClick={() => handleClaimAction(c.claim_id, 'release')}
+                      >
+                        Release Bundle
+                      </button>
+                    </div>
                   </div>
-                );
-              })
-            )}
-          </div>
-        </section>
+                ))}
+              </div>
+            </section>
+          )}
+
+          <section className="panel">
+            <div className="panel-header">
+              <div>
+                <h2 className="panel-title">My Active Claims</h2>
+                <div className="panel-subtitle">Signed in as <strong>{volunteerName || 'unnamed'}</strong></div>
+              </div>
+              <span className="pill pill-open">{myClaims.length} total</span>
+            </div>
+            <div className="panel-body stack" style={{ gap: 12 }}>
+              {myClaims.length === 0 ? (
+                <div className="empty-state">Claims created under <strong>{volunteerName || 'your name'}</strong> will appear here.</div>
+              ) : (
+                myClaims.map((c) => {
+                  const isReview = c.status === 'NEEDS_REVIEW';
+                  const isActive = c.status === 'ACTIVE';
+                  return (
+                    <div key={c.claim_id} className={`claim-card ${isReview ? 'review' : ''}`}>
+                      <div className="match-top">
+                        <div>
+                          <div className="cell-primary">{c.qty} item(s) reserved</div>
+                          <div className="cell-sub mono">
+                            {c.claim_id.slice(0, 12)} · {c.bundle_id}
+                          </div>
+                        </div>
+                        <span className={`pill pill-${c.status.toLowerCase()}`}>{c.status}</span>
+                      </div>
+                      {(isReview || isActive) && (
+                        <div className="btn-row">
+                          {isReview && (
+                            <button
+                              className="btn btn-primary btn-sm"
+                              disabled={busyId === c.claim_id}
+                              onClick={() => handleClaimAction(c.claim_id, 'acknowledge')}
+                            >
+                              Acknowledge (Bonus Drop)
+                            </button>
+                          )}
+                          {isActive && (
+                            <button
+                              className="btn btn-emerald btn-sm"
+                              disabled={busyId === c.claim_id}
+                              onClick={() => handleClaimAction(c.claim_id, 'deliver')}
+                            >
+                              Mark Delivered
+                            </button>
+                          )}
+                          <button
+                            className="btn btn-danger btn-sm"
+                            disabled={busyId === c.claim_id}
+                            onClick={() => handleClaimAction(c.claim_id, 'release')}
+                          >
+                            Release Bundle
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </section>
+        </div>
       </div>
     </>
   );
