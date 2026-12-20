@@ -5,11 +5,11 @@
 Built for the **WeMakeDevs x AWS** hackathon (*Winter and the festive season*).
 
 ## Live Demo
-- **App (S3 Static Website)**: [http://blanket-run-frontendbucket-ersiobaibaje.s3-website.ap-south-1.amazonaws.com](http://blanket-run-frontendbucket-ersiobaibaje.s3-website.ap-south-1.amazonaws.com)
+- **App (CloudFront HTTPS + private S3 OAC)**: [https://d2jcnoxklkyggr.cloudfront.net](https://d2jcnoxklkyggr.cloudfront.net)
 - **API (`ap-south-1`)**: `https://2xhyij6lxg.execute-api.ap-south-1.amazonaws.com/prod`
 - **Health check**: `GET /health`
 
-> *Hosting note (DECISIONS.md D-014)*: CloudFront + OAC was written first in `template.yaml`, then switched to S3 static website hosting because this new AWS account hit a CloudFront verification gate. Once verified by AWS Support, CloudFront + OAC can be re-enabled in a single commit.
+> *Hosting note (DECISIONS.md D-014 & D-015)*: Temporarily fell back to S3 static website hosting while AWS Support verified the account for CloudFront. Once verified, upgraded to private **S3 + Amazon CloudFront (OAC, `redirect-to-https`)** so the app opens seamlessly over HTTPS on every mobile browser.
 
 ## The Problem
 On cold winter nights, collection points receive blankets and jackets while nearby night shelters (*Rain Baseras*) urgently need specific quantities. When volunteers coordinate over chat groups, two people claim the same bundle—or a shelter updates its need mid-route—causing wasted trips and empty hands.
